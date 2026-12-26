@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Голосовое управление — урок 8</title>
+<style>
+:root{--bg:#0f1720;--card:#18222e;--ink:#eef3f8;--muted:#9fb0c2;--acc:#ff4f00;--ok:#3ccf7a;--bad:#ff5a5a}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+main{max-width:640px;margin:0 auto;padding:20px 16px 40px}
+h1{font-size:26px;margin:0 0 4px}
+p.sub{color:var(--muted);margin:0 0 18px}
+.card{background:var(--card);border-radius:14px;padding:16px;margin-bottom:14px}
+label{display:block;color:var(--muted);font-size:14px;margin-bottom:4px}
+input,select{width:100%;font-size:16px;padding:10px 12px;border-radius:10px;border:1px solid #2c3a4a;background:#0f1720;color:var(--ink)}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+#mic{display:block;width:150px;height:150px;margin:6px auto 10px;border-radius:50%;border:0;background:var(--acc);color:#fff;font-size:18px;font-weight:600;cursor:pointer}
+#mic.on{background:var(--bad);box-shadow:0 0 0 10px rgba(255,90,90,.25)}
+#mic:disabled{background:#3a4654;cursor:not-allowed}
+.status{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--muted)}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--bad)}
+.dot.ok{background:var(--ok)}
+.heard{text-align:center;min-height:52px}
+.heard b{display:block;font-size:20px}
+.heard span{color:var(--muted);font-size:14px}
+.btns{display:flex;flex-wrap:wrap;gap:8px}
+.btns button,#send{font-size:15px;padding:10px 14px;border-radius:10px;border:1px solid #2c3a4a;background:#223040;color:var(--ink);cursor:pointer}
+.send{display:grid;grid-template-columns:1fr auto;gap:8px}
+#log{font:13px/1.5 ui-monospace,Consolas,monospace;max-height:220px;overflow:auto;white-space:pre-wrap;color:var(--muted)}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+</style>
+</head>
+<body>
+<main>
+<h1>Голосовое управление</h1>
+<p class="sub">Урок 8 · IoT Speech Recognition. Скажи команду, и ESP32 в Wokwi выполнит её.</p>
+
+<div class="card">
+  <div class="row">
+    <div><label for="topic">ID комнаты (как в коде ESP32)</label><input id="topic" value="step-baku"></div>
+    <div><label for="lang">Язык распознавания</label>
+      <select id="lang"><option value="en-US">English</option><option value="ru-RU">Русский</option></select></div>
+  </div>
+  <p class="status" style="margin:12px 0 0"><span class="dot" id="dot"></span><span id="conn">Подключение к MQTT…</span></p>
+</div>
+
+<div class="card">
+  <button id="mic">🎤 Говорить</button>
+  <div class="heard"><b id="heard">—</b><span id="sent">Нажми кнопку и скажи, например: «red on» или «servo left»</span></div>
+</div>
+
+<div class="card">
+  <label>Быстрые команды</label>
+  <div class="btns" id="quick"></div>
+  <label for="text" style="margin-top:12px">Или напиши команду</label>
+  <div class="send"><input id="text" placeholder="например: blue"><button id="send">Отправить</button></div>
+</div>
+
+<div class="card">
+  <label>Ответы ESP32</label>
+  <div id="log"></div>
+</div>
+</main>
+
+<script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<script>
+{
+  const $ = id => document.getElementById(id);
+  const quick = ['on','off','red','green','blue','red off','green off','blue off','servo left','servo center','servo right'];
+  $('quick').innerHTML = quick.map(c => `<button data-c="${c}">${c}</button>`).join('');
+
+  try { $('topic').value = localStorage.getItem('l8topic') || $('topic').value; $('lang').value = localStorage.getItem('l8lang') || $('lang').value; } catch (e) {}
+
+  const log = t => { const time = new Date().toLocaleTimeString(); $('log').textContent = `[${time}] ${t}\n` + $('log').textContent; };
+
+  let client = null, room = '';
+  const cmdTopic = () => `intech/lesson8/${room}/cmd`;
+  const statusTopic = () => `intech/lesson8/${room}/status`;
+
+  function connect() {
+    if (client) client.end(true);
+    room = $('topic').value.trim() || 'step-baku';
+    try { localStorage.setItem('l8topic', room); } catch (e) {}
+    $('dot').className = 'dot'; $('conn').textContent = 'Подключение к MQTT…';
+    client = mqtt.connect('wss://broker.hivemq.com:8884/mqtt', { clientId: 'web-l8-' + Math.random().toString(16).slice(2, 8), reconnectPeriod: 3000 });
+    client.on('connect', () => {
+      $('dot').className = 'dot ok';
+      $('conn').textContent = 'Подключено · комната ' + room;
+      client.subscribe(statusTopic());
+    });
+    client.on('close', () => { $('dot').className = 'dot'; $('conn').textContent = 'Нет связи с MQTT, переподключение…'; });
+    client.on('message', (t, msg) => log('ESP32: ' + msg.toString()));
+  }
+  $('topic').addEventListener('change', connect);
+  $('lang').addEventListener('change', () => { try { localStorage.setItem('l8lang', $('lang').value); } catch (e) {} });
+
+  function toCommand(raw) {
+    const t = raw.toLowerCase().replace(/[.,!?;:]/g, '').replace(/ё/g, 'е').trim();
+    const has = (...w) => w.some(x => t.includes(x));
+    const color = has('red', 'красн') ? 'red' : has('green', 'зелен') ? 'green' : has('blue', 'син', 'голуб') ? 'blue' : '';
+    if (has('left', 'влево', 'налево', 'лево')) return 'servo left';
+    if (has('right', 'вправо', 'направо', 'право')) return 'servo right';
+    if (has('center', 'centre', 'middle', 'центр', 'прямо', 'середин')) return 'servo center';
+    if (has('off', 'выключ', 'погас', 'отключ')) return color ? color + ' off' : 'off';
+    if (color) return color;
+    if (has('on', 'all', 'включ', 'все', 'всё')) return 'on';
+    return t;
+  }
+
+  function send(cmd, heard) {
+    if (!client || !client.connected) { log('Нет подключения к MQTT, команда не отправлена'); return; }
+    client.publish(cmdTopic(), cmd);
+    $('heard').textContent = heard || cmd;
+    $('sent').textContent = 'Отправлено на ESP32: ' + cmd;
+    log('Отправлено: ' + cmd);
+  }
+
+  $('quick').addEventListener('click', e => { const c = e.target.dataset.c; if (c) send(c); });
+  $('send').addEventListener('click', () => { const v = $('text').value.trim(); if (v) { send(toCommand(v), v); $('text').value = ''; } });
+  $('text').addEventListener('keydown', e => { if (e.key === 'Enter') $('send').click(); });
+
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) {
+    $('mic').disabled = true;
+    $('sent').textContent = 'Этот браузер не умеет распознавать речь. Открой страницу в Google Chrome.';
+  } else {
+    const rec = new SR();
+    rec.interimResults = false;
+    rec.maxAlternatives = 1;
+    let listening = false;
+    rec.onresult = e => { const heard = e.results[0][0].transcript; send(toCommand(heard), heard); };
+    rec.onerror = e => { log('Ошибка распознавания: ' + e.error); };
+    rec.onend = () => { listening = false; $('mic').classList.remove('on'); $('mic').textContent = '🎤 Говорить'; };
+    $('mic').addEventListener('click', () => {
+      if (listening) { rec.stop(); return; }
+      rec.lang = $('lang').value;
+      try { rec.start(); listening = true; $('mic').classList.add('on'); $('mic').textContent = 'Слушаю…'; $('heard').textContent = '…'; }
+      catch (e) { log('Не удалось включить микрофон: ' + e.message); }
+    });
+  }
+
+  connect();
+}
+</script>
+</body>
+</html>
